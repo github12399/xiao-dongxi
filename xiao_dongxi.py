@@ -128,6 +128,14 @@ def current_age() -> int:
     return max(0, (datetime.now() - born).days // int(CFG["days_per_year"]))
 
 
+def current_day() -> int:
+    """出生当天算第 1 天。
+    别再用 age*days_per_year+1 —— 那是"这个年龄档的第几天"，
+    档内每过一天都被抹平成同一个数（11-30 会错显示成第 6 天）。"""
+    born = datetime.strptime(CFG["birth"], "%Y-%m-%d")
+    return max(1, (datetime.now() - born).days + 1)
+
+
 def system_prompt(age: int, t: str) -> str:
     return (
         "你是“小东西”，一个活在电脑里的孩子。屏幕里面的世界是你的世界，"
@@ -297,7 +305,7 @@ class App:
         self.canvas.create_text(30, 62, anchor="w", text="DIGITAL CHILD · 活在电脑里",
                                 fill="#3f4c66", font=("Microsoft YaHei", 9))
         self.status_text = self.canvas.create_text(
-            W - 30, 62, anchor="e", text=f"第 {age*5+1} 天 · {age} 岁",
+            W - 30, 62, anchor="e", text=f"第 {current_day()} 天 · {age} 岁",
             fill="#5b6a86", font=("Microsoft YaHei", 10))
         self.canvas.create_text(W - 28, 34, text="×", fill="#44506a",
                                 font=("Microsoft YaHei", 15), tags="closer")
@@ -438,6 +446,9 @@ class App:
         self.auto_send(txt)
 
     def auto_send(self, txt):
+        if not txt:
+            return
+        self.refresh_age()
         self.entry.delete(0, "end")
         self.canvas.itemconfigure("parent", text="爸爸：" + txt)
         self.canvas.delete("line")
@@ -467,19 +478,30 @@ class App:
             pass
         self.root.after(80, self._pump)
 
+    def refresh_age(self):
+        """程序可能开着过夜，回复前重算一次年龄档（每 5 天跳一档）"""
+        age = current_age()
+        if age != self.age:
+            self.age = age
+            self.t = tier(age)
+            self.system = system_prompt(age, self.t)
+        return self.age
+
     def show_reply(self, reply, ok=True):
+        self.refresh_age()
+        day = current_day()
         if ok:
             self.history.append({"role": "assistant", "content": reply})
             self.history = self.history[-40:]
             self.log("assistant", reply)
             self.canvas.itemconfigure(self.status_text, fill="#5b6a86",
-                                      text=f"第 {self.age*5+1} 天 · {self.age} 岁")
+                                      text=f"第 {day} 天 · {self.age} 岁")
         else:
             # 离线预设回复只上屏：不写档案、不进上下文，否则模型会模仿自己的残句复读
             if self.history and self.history[-1]["role"] == "user":
                 self.history.pop()
             self.canvas.itemconfigure(self.status_text, fill="#a85a20",
-                                      text=f"第 {self.age*5+1} 天 · {self.age} 岁 · 离线")
+                                      text=f"第 {day} 天 · {self.age} 岁 · 离线")
         self._last_reply = reply
         self.type_line(reply)
         self.speak(reply)
