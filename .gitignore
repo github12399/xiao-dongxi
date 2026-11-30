@@ -19,6 +19,9 @@ qa_ep*/
 # 参考截图
 shots/
 
+# 本地预览拼图
+_预览/
+
 # Python
 __pycache__/
 *.pyc
