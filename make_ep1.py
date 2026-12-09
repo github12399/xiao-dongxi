@@ -18,7 +18,7 @@ BG = (4, 5, 10)
 FG = (230, 240, 255)
 GRAY = (86, 101, 127)
 FONT_PATH = "C:/Windows/Fonts/msyh.ttc"
-OUT = "出片_20261122"
+OUT = "出片/20261122"
 FRAMES = "frames_ep1"
 
 SEGS = [

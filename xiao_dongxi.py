@@ -5,6 +5,7 @@
 - 窗口 540×960（9:16，放大 2 倍即 1080×1920 成片）
 - 打开即用 ffmpeg 录这个窗口，落盘到 录屏/日期/HHMMSS.mp4
 - 对话接 DeepSeek-V4-Flash（Anthropic Messages 格式，thinking 关闭）
+- 打开时把角色设定发给模型，让它自己说今天的第一句（DEMO 只为离线兜底，不落盘）
 - 对话同步存 档案/chat/日期.jsonl，供晚上出图文/剪视频
 
 用法:
@@ -331,9 +332,14 @@ class App:
 
         # 历史（当天）
         self.history = self.load_today()
+        self._greet_stale = False       # 用户抢先发了消息，就丢掉过期的开机问候
 
         self.draw_aura()
-        self.type_line(DEMO[self.t])
+        if selftest:
+            self.type_line(DEMO[self.t])      # 自检不调模型，保持确定性
+        else:
+            # 开机问候：不再念写死的台词，把角色设定发给模型，让它自己说今天第一句
+            threading.Thread(target=self._greet, daemon=True).start()
         self.anim()
         self.root.after(80, self._pump)   # 主线程轮询后台结果
 
@@ -395,6 +401,30 @@ class App:
                     msgs.append({"role": role, "content": txt})
         return msgs[-40:]
 
+    def recent_openings(self, n=3):
+        """最近几天它醒来时说的第一句（只用于告诉模型"别重复"，不进上下文）"""
+        d = os.path.dirname(self.chat_path())
+        presets = {s for v in REPLY.values() for s in v}
+        outs = []
+        try:
+            names = sorted(f for f in os.listdir(d)
+                           if f.endswith(".jsonl") and not f.startswith("_selftest_"))
+            for name in names[-n:]:
+                with open(os.path.join(d, name), encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            o = json.loads(line)
+                        except Exception:
+                            continue
+                        if o.get("role") == "assistant":
+                            txt = (o.get("text") or "").strip()
+                            if txt and txt not in presets:
+                                outs.append(txt)
+                            break       # 每天只取第一条真正它说的话
+        except Exception:
+            pass
+        return outs
+
     def save_state(self):
         d = os.path.join(BASE, "档案")
         os.makedirs(d, exist_ok=True)
@@ -448,6 +478,7 @@ class App:
     def auto_send(self, txt):
         if not txt:
             return
+        self._greet_stale = True     # 爸爸先开口了，还没回来的开机问候作废
         self.refresh_age()
         self.entry.delete(0, "end")
         self.canvas.itemconfigure("parent", text="爸爸：" + txt)
@@ -456,6 +487,44 @@ class App:
         self.history.append({"role": "user", "content": txt})
         self.history = self.history[-40:]
         threading.Thread(target=self._ask, daemon=True).start()
+
+    # ---------- 开机问候 ----------
+    def _greet_stage(self):
+        """给模型的"舞台说明"：说明现在是开机这一刻，让它主动开口。
+        它只用于这一次请求，不进 history、不写档案。"""
+        if self.history:
+            stage = ("（这是舞台说明，不是爸爸说的话。）"
+                     "爸爸刚刚又打开了电脑，你从发呆里醒过来。"
+                     "接着今天已经说过的话，主动说一句你现在最想跟爸爸说的话，"
+                     "通常是一个问题。只说你自己的话。")
+        else:
+            stage = ("（这是舞台说明，不是爸爸说的话。）"
+                     "现在是新的一天的开始，爸爸刚打开电脑，屏幕亮起来了，"
+                     "没有人对你说任何话。你醒过来，看见爸爸在屏幕外面，"
+                     "主动开口说一句你现在最想跟爸爸说的话，通常是一个问题。"
+                     "只说你自己的话，不要解释，不要提到任何规则。")
+        past = self.recent_openings()
+        if past:
+            stage += ("\n你前几天醒来时说过的开场是这些，不要重复："
+                      + " / ".join(past))
+        return stage
+
+    def _greet(self):
+        try:
+            msgs = [dict(m) for m in self.history]
+            stage = self._greet_stage()
+            if msgs and msgs[-1]["role"] == "user":
+                msgs[-1]["content"] += "\n" + stage    # 爸爸有没回复的话，并进去
+            else:
+                msgs.append({"role": "user", "content": stage})
+            reply = self.llm.chat(self.system, msgs).strip().strip("“”\"‘’")
+            ok = True
+        except Exception as e:
+            print("[API]", type(e).__name__, e)
+            print("[离线] 开机问候失败，用演示文案：只上屏，不写档案、不进上下文")
+            reply = DEMO[self.t]
+            ok = False
+        self._q.put((reply, ok, "greet"))
 
     def _ask(self):
         try:
@@ -466,14 +535,19 @@ class App:
             print("[离线] 本次 API 失败，用预设回复：只上屏，不写档案、不进上下文")
             reply = random.choice(REPLY[self.t])
             ok = False
-        self._q.put((reply, ok))   # 只入队，由主线程 _pump 取出来更新界面
+        self._q.put((reply, ok, "chat"))   # 只入队，由主线程 _pump 取出来更新界面
 
     def _pump(self):
         # 必须由主线程调用：从队列取后台回复，安全地更新界面（不跨线程碰 Tk）
         try:
             while True:
-                reply, ok = self._q.get_nowait()
-                self.show_reply(reply, ok)
+                reply, ok, kind = self._q.get_nowait()
+                if kind == "greet":
+                    if self._greet_stale:
+                        continue     # 爸爸已经先说话了，这句开场白过期
+                    self.show_greet(reply, ok)
+                else:
+                    self.show_reply(reply, ok)
         except queue.Empty:
             pass
         self.root.after(80, self._pump)
@@ -486,6 +560,23 @@ class App:
             self.t = tier(age)
             self.system = system_prompt(age, self.t)
         return self.age
+
+    def show_greet(self, reply, ok=True):
+        """开机第一句：模型真说了就写档进上下文；离线演示文案只上屏。"""
+        self.refresh_age()
+        day = current_day()
+        if ok:
+            self.history.append({"role": "assistant", "content": reply})
+            self.history = self.history[-40:]
+            self.log("assistant", reply)
+            self.canvas.itemconfigure(self.status_text, fill="#5b6a86",
+                                      text=f"第 {day} 天 · {self.age} 岁")
+        else:
+            self.canvas.itemconfigure(self.status_text, fill="#a85a20",
+                                      text=f"第 {day} 天 · {self.age} 岁 · 离线")
+        self._last_reply = reply
+        self.type_line(reply)
+        self.speak(reply)
 
     def show_reply(self, reply, ok=True):
         self.refresh_age()

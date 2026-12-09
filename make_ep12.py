@@ -24,7 +24,7 @@ BG = (4, 5, 10)
 FG = (230, 240, 255)
 GRAY = (86, 101, 127)
 FONT_PATH = "C:/Windows/Fonts/msyh.ttc"
-OUT = "出片_20261203"
+OUT = "出片/20261203"
 FRAMES = "frames_ep12"
 DAY, AGE = 12, 2
 
